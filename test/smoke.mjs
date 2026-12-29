@@ -4,56 +4,100 @@ import { unzipSync } from 'fflate'
 
 const ZWSP = '\u200b'
 
-const alice = {
+class User {
+	constructor(data) {
+		Object.assign(this, data)
+	}
+	getAvatarURL() {
+		return `https://cdn.discordapp.com/avatars/${this.id}/${this.avatar}.png`
+	}
+}
+
+const alice = new User({
 	id: '1',
 	username: 'alice123',
 	globalName: 'Alice',
+	global_name: 'Alice',
+	avatar: 'a1',
 	discriminator: '0',
-}
-const bob = {
+})
+const bob = new User({
 	id: '2',
 	username: 'bob9000',
 	globalName: 'Bob',
+	global_name: 'Bob',
+	avatar: 'b2',
 	discriminator: '0',
-}
-const cat = {
+})
+const cat = new User({
 	id: '3',
 	username: 'catperson',
 	globalName: null,
+	avatar: 'c3',
 	discriminator: '0',
-}
-const kernel = {
+})
+const kernel = new User({
 	id: '4',
 	username: 'kernelpanic',
 	globalName: null,
+	avatar: 'k4',
 	discriminator: '0',
-}
-const webhook = {
+})
+const webhook = new User({
 	id: '5',
 	username: 'Deploy Hook',
-	globalName: null,
+	globalName: 'Deploy Hook Global',
 	bot: true,
 	discriminator: '0000',
-}
+})
 
-const users = new Map(
-	[alice, bob, cat, kernel, webhook].map(user => [user.id, user]),
-)
+const usersMap = {
+	1: alice,
+	2: bob,
+	3: cat,
+	4: kernel,
+	5: webhook,
+}
 const friendNicknames = new Map([['3', 'Sarah']])
-const guildNicknames = new Map([
-	['1', 'The Queen'],
-	['2', '👑'],
-	['3', 'ユニコード'],
+const guildMembers = new Map([
+	['1', { userId: '1', nick: 'The Queen', colorString: '#ff0000' }],
+	['2', { userId: '2', nick: '👑', colorString: '#00ff00' }],
+	['3', { userId: '3', nick: 'ユニコード', colorString: '#0000ff' }],
 ])
 
 const Stores = {
-	UserStore: { getUser: id => users.get(id) },
-	GuildMemberStore: {
-		getNick: (_guildId, userId) => guildNicknames.get(userId),
-		getMember: (_guildId, userId) => ({ nick: guildNicknames.get(userId) }),
+	UserStore: {
+		getUser: id => usersMap[id],
+		getCurrentUser: () => alice,
+		getUsers: () => usersMap,
 	},
-	RelationshipStore: { getNickname: userId => friendNicknames.get(userId) },
+	GuildMemberStore: {
+		getNick: (_guildId, userId) => guildMembers.get(userId)?.nick ?? null,
+		getNicknames: () => ({ 1: 'The Queen', 2: '👑', 3: 'ユニコード' }),
+		getMember: (_guildId, userId) => guildMembers.get(userId),
+		getTrueMember: (_guildId, userId) => guildMembers.get(userId),
+		getMembers: () => [...guildMembers.values()],
+	},
+	RelationshipStore: {
+		getNickname: userId => friendNicknames.get(userId) ?? null,
+		getNicknames: () => ({ 3: 'Sarah' }),
+	},
 	TypingStore: { getTypingUsers: () => ({ 1: Date.now() }) },
+}
+
+const fluxHandlers = new Map()
+const onFluxEventDispatched = (type, fn) => {
+	const set = fluxHandlers.get(type) ?? new Set()
+	set.add(fn)
+	fluxHandlers.set(type, set)
+	return () => set.delete(fn)
+}
+const dispatchFlux = (type, payload) => {
+	let current = { type, ...payload }
+	for (const fn of fluxHandlers.get(type) ?? []) {
+		current = fn(current) ?? current
+	}
+	return current
 }
 
 const usernameUtils = {
@@ -80,6 +124,16 @@ const nameForUser = {
 	getNameForUser: user => user.globalName ?? user.username,
 	useNameForUser: user => user.globalName ?? user.username,
 }
+const authorUtils = {
+	getMessageAuthor: msg => ({
+		nick: guildMembers.get(msg.author.id)?.nick ?? msg.author.globalName ?? msg.author.username,
+		colorString: '#ff0000',
+	}),
+	useMessageAuthor: msg => ({
+		nick: guildMembers.get(msg.author.id)?.nick ?? msg.author.globalName ?? msg.author.username,
+		colorString: '#ff0000',
+	}),
+}
 
 const element = children => ({ $$typeof: 'test.element', props: { children } })
 const makeNamedComponent = name => {
@@ -104,6 +158,8 @@ for (const name of [
 	'HeaderName',
 	'UserProfileCard',
 	'UserProfileActionSheet',
+	'SimplifiedUserProfileContent',
+	'UserProfileHeader',
 	'ForumPostTypingUsers',
 	'UserMention',
 	'RemixingUserMention',
@@ -117,7 +173,6 @@ for (const name of [
 	componentModules.set(name, makeNamedComponent(name))
 }
 
-// Simulate React.memo component loaded by imported file path (like Discord's TypingIndicator.tsx)
 const memoTypingComponent = {
 	default: {
 		$$typeof: Symbol.for('react.memo'),
@@ -135,11 +190,26 @@ class RowManager {
 					row.message.nick ??
 					row.message.author.globalName ??
 					row.message.author.username,
+				content: row.message.content ?? [
+					{ type: 'text', content: 'hi ' },
+					{
+						type: 'mention',
+						userId: '2',
+						content: [{ type: 'text', content: '@👑' }],
+					},
+				],
 				referencedMessage: row.message.referencedMessage
 					? {
 							message: {
 								authorId: row.message.referencedMessage.author.id,
 								username: `@${row.message.referencedMessage.nick}`,
+								content: [
+									{
+										type: 'mention',
+										userId: '3',
+										content: [{ type: 'text', content: '@Sarah' }],
+									},
+								],
 							},
 						}
 					: undefined,
@@ -154,6 +224,7 @@ const allModules = [
 	memberNames,
 	userDisplayNames,
 	nameForUser,
+	authorUtils,
 	...componentModules.values(),
 ]
 
@@ -199,6 +270,16 @@ const importedFinders = {
 }
 
 const patcher = {
+	after(parent, key, hook) {
+		const original = parent[key]
+		parent[key] = function (...args) {
+			const res = original.apply(this, args)
+			return hook(res)
+		}
+		return () => {
+			parent[key] = original
+		}
+	},
 	instead(parent, key, hook) {
 		const original = parent[key]
 		parent[key] = function (...args) {
@@ -217,7 +298,14 @@ const React = {
 
 const valenced = {
 	discord: {
-		flux: { Stores },
+		flux: {
+			Stores,
+			getStore: (name, cb) => {
+				if (Stores[name]) cb(Stores[name])
+				return () => {}
+			},
+			onFluxEventDispatched,
+		},
 		utils: { modules: { finders: importedFinders } },
 	},
 	modules: { finders },
@@ -225,19 +313,22 @@ const valenced = {
 	react: { React },
 }
 
-// Verify packaged ZIP contains valid manifest.json and index.js
-const zipBytes = await readFile('build/dist/lsattar.username-only@1.0.0.zip')
+const manifestSource = JSON.parse(
+	await readFile('plugins/username-only/manifest.json', 'utf8'),
+)
+const zipPath = `build/dist/${manifestSource.id}@${manifestSource.version}.zip`
+const zipBytes = await readFile(zipPath)
 const entries = unzipSync(new Uint8Array(zipBytes))
 assert.ok(entries['manifest.json'], 'ZIP must include manifest.json')
 assert.ok(entries['index.js'], 'ZIP must include index.js')
 const manifest = JSON.parse(Buffer.from(entries['manifest.json']).toString('utf8'))
 assert.equal(manifest.format, 1)
 assert.equal(manifest.id, 'lsattar.username-only')
+assert.equal(manifest.version, '1.1.0')
 assert.equal(manifest.dist.script, 'index.js')
 
 const script = Buffer.from(entries['index.js']).toString('utf8')
 
-// Execute using Valenced's exact script loader contract (lib/plugins/src/_internal/script.ts)
 const opts = new Function(
 	'valenced',
 	'plugin',
@@ -248,6 +339,7 @@ assert.equal(typeof opts?.start, 'function', 'plugin must export start()')
 assert.equal(typeof opts?.stop, 'function', 'plugin must export stop()')
 
 const originalGetName = usernameUtils.getName
+const originalGetNick = Stores.GuildMemberStore.getNick
 const cleanups = []
 let reloadRequested = false
 const pluginHandle = {
@@ -264,28 +356,61 @@ opts.start({
 
 assert.equal(reloadRequested, false, 'normal boot does not require reload')
 
-// Resolver tests
-assert.equal(usernameUtils.getName(alice), 'alice123', 'global name')
-assert.equal(usernameUtils.getName(kernel), 'kernelpanic', 'no alternate name')
-assert.equal(usernameUtils.getName(webhook), 'Deploy Hook', 'webhook untouched')
-assert.equal(userDisplayNames.getUserDisplayName(cat), 'catperson', 'friend nickname')
-assert.equal(
-	memberNames.getMemberDisplayName({ user: alice, nick: 'The Queen' }),
-	'alice123',
-	'server nickname',
-)
-assert.equal(
-	memberNames.getMemberDisplayName({ user: bob, nick: '👑' }),
-	'bob9000',
-	'emoji nickname',
-)
-assert.equal(
-	memberNames.getMemberDisplayName({ user: cat, nick: 'ユニコード' }),
-	'catperson',
-	'Unicode nickname',
-)
+// Layer 1: Store-level elimination + referential stability + prototype preservation
+assert.equal(Stores.GuildMemberStore.getNick('g1', '1'), null, 'server nick removed')
+assert.deepEqual(Stores.GuildMemberStore.getNicknames('g1'), {}, 'server nicknames map empty')
+const m1a = Stores.GuildMemberStore.getMember('g1', '1')
+const m1b = Stores.GuildMemberStore.getMember('g1', '1')
+assert.equal(m1a.nick, null, 'getMember nick stripped')
+assert.equal(m1a.colorString, '#ff0000', 'getMember color preserved')
+assert.equal(m1a, m1b, 'getMember referentially stable')
+assert.equal(Stores.GuildMemberStore.getMembers('g1')[0].nick, null, 'getMembers nick stripped')
 
-// RowManager tests (modern row.type === 1 + reply + webhook)
+assert.equal(Stores.RelationshipStore.getNickname('3'), null, 'friend nick removed')
+assert.deepEqual(Stores.RelationshipStore.getNicknames(), {}, 'friend nicknames map empty')
+
+const u1a = Stores.UserStore.getUser('1')
+const u1b = Stores.UserStore.getUser('1')
+assert.equal(u1a.globalName, null, 'UserStore globalName stripped')
+assert.equal(u1a.global_name, null, 'UserStore global_name stripped')
+assert.equal(u1a.username, 'alice123', 'UserStore username intact')
+assert.equal(u1a, u1b, 'UserStore.getUser referentially stable')
+assert.equal(u1a instanceof User, true, 'User prototype preserved')
+assert.equal(
+	u1a.getAvatarURL(),
+	'https://cdn.discordapp.com/avatars/1/a1.png',
+	'User methods preserved',
+)
+assert.equal(Stores.UserStore.getCurrentUser().globalName, null, 'current user globalName stripped')
+assert.equal(Stores.UserStore.getUsers()['1'].globalName, null, 'getUsers globalName stripped')
+assert.equal(Stores.UserStore.getUser('5').username, 'Deploy Hook', 'webhook untouched in UserStore')
+assert.equal(Stores.UserStore.getUser('5').globalName, 'Deploy Hook Global', 'webhook globalName untouched')
+
+// Layer 2: Flux event payload sanitization
+const fluxMsg = dispatchFlux('MESSAGE_CREATE', {
+	message: {
+		author: { id: '1', username: 'alice123', global_name: 'Alice' },
+		member: { nick: 'The Queen' },
+		mentions: [{ id: '2', username: 'bob9000', global_name: 'Bob', member: { nick: '👑' } }],
+		referenced_message: {
+			author: { id: '3', username: 'catperson', global_name: 'Cat' },
+			member: { nick: 'ユニコード' },
+		},
+	},
+})
+assert.equal(fluxMsg.message.author.global_name, null, 'Flux MESSAGE_CREATE author global_name cleared')
+assert.equal(fluxMsg.message.member.nick, null, 'Flux MESSAGE_CREATE member nick cleared')
+assert.equal(fluxMsg.message.mentions[0].global_name, null, 'Flux mention global_name cleared')
+assert.equal(fluxMsg.message.mentions[0].member.nick, null, 'Flux mention member nick cleared')
+assert.equal(fluxMsg.message.referenced_message.member.nick, null, 'Flux reply nick cleared')
+
+const fluxRel = dispatchFlux('RELATIONSHIP_UPDATE', {
+	relationship: { nickname: 'Sarah', user: { id: '3', username: 'catperson', global_name: 'Cat' } },
+})
+assert.equal(fluxRel.relationship.nickname, null, 'Flux relationship nickname cleared')
+assert.equal(fluxRel.relationship.user.global_name, null, 'Flux relationship user global_name cleared')
+
+// Layer 3: RowManager.generate (authors, replies, inline @mentions, webhooks)
 const renderedMessage = new RowManager().generate({
 	rowType: 1,
 	message: {
@@ -294,28 +419,44 @@ const renderedMessage = new RowManager().generate({
 		referencedMessage: { author: cat, nick: 'Sarah' },
 	},
 })
+assert.equal(renderedMessage.message.username, `${ZWSP}alice123`, 'chat message author')
 assert.equal(
-	renderedMessage.message.username,
-	`${ZWSP}alice123`,
-	'chat message author',
+	renderedMessage.message.content[1].content[0].content,
+	'@bob9000',
+	'inline mention rewritten to canonical username',
 )
 assert.equal(
 	renderedMessage.message.referencedMessage.message.username,
 	`@${ZWSP}catperson`,
 	'row reply author',
 )
+assert.equal(
+	renderedMessage.message.referencedMessage.message.content[0].content[0].content,
+	'@catperson',
+	'inline mention inside reply snippet rewritten',
+)
 
 const webhookMessage = new RowManager().generate({
 	rowType: 1,
-	message: { author: webhook, nick: 'Deploy Hook' },
+	message: { author: webhook, nick: 'Deploy Hook', content: [] },
 })
-assert.equal(
-	webhookMessage.message.username,
-	'Deploy Hook',
-	'webhook message author untouched',
-)
+assert.equal(webhookMessage.message.username, 'Deploy Hook', 'webhook message author untouched')
 
-// Component tests
+// Layer 4: Resolvers & MessageAuthorUtils
+assert.equal(usernameUtils.getName(alice), 'alice123', 'global name resolver')
+assert.equal(usernameUtils.getName(kernel), 'kernelpanic', 'no alternate name')
+assert.equal(usernameUtils.getName(webhook), 'Deploy Hook Global', 'webhook resolver untouched')
+assert.equal(userDisplayNames.getUserDisplayName(cat), 'catperson', 'friend nickname resolver')
+assert.equal(
+	memberNames.getMemberDisplayName({ user: alice, nick: 'The Queen' }),
+	'alice123',
+	'server nickname resolver',
+)
+const authorObj = authorUtils.getMessageAuthor({ author: alice })
+assert.equal(authorObj.nick, 'alice123', 'MessageAuthorUtils nick rewritten')
+assert.equal(authorObj.colorString, '#ff0000', 'MessageAuthorUtils color preserved')
+
+// Layer 5: Presentation components & memo & lazy imported-path
 assert.equal(
 	componentModules
 		.get('UserRow')
@@ -338,8 +479,6 @@ assert.equal(
 	'@catperson',
 	'rendered mention',
 )
-
-// React.memo component discovered by imported path
 assert.equal(
 	memoTypingComponent.default.type({
 		channel: { id: 'channel', guild_id: 'guild', type: 0 },
@@ -348,7 +487,6 @@ assert.equal(
 	'memo TypingIndicator via imported path',
 )
 
-// Lazy imported-path module arriving after start()
 const lazyVoiceUser = {
 	default: props => element(props.nick),
 }
@@ -364,22 +502,20 @@ assert.equal(
 	'lazy imported-path component',
 )
 
-// Clean stop & re-enable test
+// Clean stop & re-enable
 opts.stop({ plugin: pluginHandle })
 for (const fn of cleanups.splice(0).reverse()) fn()
-assert.equal(usernameUtils.getName, originalGetName, 'clean unpatch on stop')
-assert.equal(reloadRequested, true, 'stop requests reload to clear cached rows')
+assert.equal(usernameUtils.getName, originalGetName, 'clean unpatch resolver on stop')
+assert.equal(Stores.GuildMemberStore.getNick, originalGetNick, 'clean unpatch store on stop')
+assert.equal(Stores.GuildMemberStore.getNick('g1', '1'), 'The Queen', 'original nick restored after stop')
+assert.equal(reloadRequested, true, 'stop requests reload')
 
-// Re-enabling in the same session should re-patch cleanly
+// Re-enable cleanly in same session
 opts.start({
 	cleanup: (...fns) => cleanups.push(...fns),
 	plugin: { startedLate: true, requireReload() {} },
 })
-assert.equal(
-	usernameUtils.getName(alice),
-	'alice123',
-	're-enable cleanly re-patches',
-)
+assert.equal(Stores.GuildMemberStore.getNick('g1', '1'), null, 're-enable strips store nick again')
 for (const fn of cleanups.splice(0).reverse()) fn()
 
-console.log('Valenced UsernameOnly smoke tests passed')
+console.log('Valenced UsernameOnly v1.1.0 smoke tests passed')

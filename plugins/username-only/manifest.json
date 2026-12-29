@@ -2,10 +2,10 @@
 	"format": 1,
 	"id": "lsattar.username-only",
 	"name": "UsernameOnly",
-	"description": "Shows canonical Discord usernames instead of nicknames or display names.",
+	"description": "Hard-forces canonical Discord usernames everywhere — removes server nicknames, friend nicknames, global display names, reply nicknames, and mention nicknames.",
 	"author": "LSattar (https://github.com/LSattar/username-only-kattu-plugin \"Source\")",
 	"icon": "AtIcon",
-	"version": "1.0.0",
+	"version": "1.1.0",
 	"dependencies": {
 		"valenced.api": {
 			"version": ">=1 <2"
