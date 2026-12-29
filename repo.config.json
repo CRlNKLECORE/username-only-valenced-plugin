@@ -1,0 +1,5 @@
+{
+	"name": "UsernameOnly (Valenced)",
+	"description": "Forces Discord mobile to display canonical usernames instead of nicknames or display names.",
+	"channels": {}
+}
