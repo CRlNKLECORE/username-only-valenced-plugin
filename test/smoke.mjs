@@ -218,8 +218,30 @@ class RowManager {
 	}
 }
 
+class ChatManager {
+	createRow(row) {
+		return row
+	}
+	updateRows(rows) {
+		return rows
+	}
+}
+
+const rowDataModule = {
+	generateMessageRowData(row) {
+		return {
+			message: {
+				authorId: row.message.author.id,
+				username: row.message.nick ?? row.message.author.username,
+			},
+		}
+	},
+}
+
 const allModules = [
 	RowManager,
+	ChatManager,
+	rowDataModule,
 	usernameUtils,
 	memberNames,
 	userDisplayNames,
@@ -270,6 +292,16 @@ const importedFinders = {
 }
 
 const patcher = {
+	before(parent, key, hook) {
+		const original = parent[key]
+		parent[key] = function (...args) {
+			const nextArgs = hook(args) ?? args
+			return original.apply(this, nextArgs)
+		}
+		return () => {
+			parent[key] = original
+		}
+	},
 	after(parent, key, hook) {
 		const original = parent[key]
 		parent[key] = function (...args) {
@@ -297,7 +329,10 @@ const React = {
 }
 
 const valenced = {
+	components: { Page: () => null, TableRowAssetIcon: () => null },
 	discord: {
+		actions: { ToastActionCreators: { open: () => {} } },
+		design: { Design: {} },
 		flux: {
 			Stores,
 			getStore: (name, cb) => {
@@ -308,9 +343,17 @@ const valenced = {
 		},
 		utils: { modules: { finders: importedFinders } },
 	},
-	modules: { finders },
+	externals: { ReactNativeClipboard: { Clipboard: { setString: () => {} } } },
+	modules: {
+		finders,
+		native: { app: { reloadApp: () => {} } },
+	},
 	patcher,
-	react: { React },
+	react: {
+		React,
+		ReactNative: { ScrollView: () => null },
+		ReactJSXRuntime: { jsx: () => null, jsxs: () => null },
+	},
 }
 
 const manifestSource = JSON.parse(
@@ -324,7 +367,7 @@ assert.ok(entries['index.js'], 'ZIP must include index.js')
 const manifest = JSON.parse(Buffer.from(entries['manifest.json']).toString('utf8'))
 assert.equal(manifest.format, 1)
 assert.equal(manifest.id, 'lsattar.username-only')
-assert.equal(manifest.version, '1.1.0')
+assert.equal(manifest.version, '1.2.0')
 assert.equal(manifest.dist.script, 'index.js')
 
 const script = Buffer.from(entries['index.js']).toString('utf8')
@@ -337,6 +380,7 @@ const opts = new Function(
 
 assert.equal(typeof opts?.start, 'function', 'plugin must export start()')
 assert.equal(typeof opts?.stop, 'function', 'plugin must export stop()')
+assert.equal(typeof opts?.SettingsComponent, 'function', 'plugin must export SettingsComponent')
 
 const originalGetName = usernameUtils.getName
 const originalGetNick = Stores.GuildMemberStore.getNick
@@ -441,6 +485,18 @@ const webhookMessage = new RowManager().generate({
 	message: { author: webhook, nick: 'Deploy Hook', content: [] },
 })
 assert.equal(webhookMessage.message.username, 'Deploy Hook', 'webhook message author untouched')
+
+// ChatManager.createRow & generateMessageRowData
+const chatCreated = new ChatManager().createRow({
+	type: 1,
+	message: { authorId: '1', username: 'The Queen' },
+})
+assert.equal(chatCreated.message.username, `${ZWSP}alice123`, 'ChatManager.createRow rewrites author')
+
+const generatedRowData = rowDataModule.generateMessageRowData({
+	message: { author: bob, nick: '👑' },
+})
+assert.equal(generatedRowData.message.username, `${ZWSP}bob9000`, 'generateMessageRowData rewrites author')
 
 // Layer 4: Resolvers & MessageAuthorUtils
 assert.equal(usernameUtils.getName(alice), 'alice123', 'global name resolver')

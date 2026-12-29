@@ -10,10 +10,15 @@ import {
 	withName,
 	withProps,
 } from '@valenced/modules/finders/filters'
-import { after, instead } from '@valenced/patcher'
+import { after, before, instead } from '@valenced/patcher'
 import type { UnpatchFunction } from '@valenced/patcher/types'
 import type { PluginCleanupApi } from '@valenced/plugins/types'
 import { cloneElement, isValidElement } from 'react'
+import DiagnosticsScreen, {
+	diagnostics,
+	recordError,
+	resetDiagnostics,
+} from './diagnostics'
 
 const TAG = '[UsernameOnly]'
 // Prevents modern Discord mobile's native chat renderer from recognizing the
@@ -28,6 +33,18 @@ interface RowManager {
 	prototype: {
 		generate(row: unknown): AnyRecord
 	}
+}
+
+interface ChatManager {
+	prototype: {
+		createRow?(row: AnyRecord): unknown
+		updateRow?(row: AnyRecord): unknown
+		updateRows?(rows: AnyRecord[]): unknown
+	}
+}
+
+interface RowDataModule {
+	generateMessageRowData(row: unknown): AnyRecord
 }
 
 interface ContentNode {
@@ -212,11 +229,14 @@ function isWebhook(user: AnyRecord): boolean {
 function isUser(value: unknown): value is AnyRecord {
 	return (
 		isRecord(value) &&
-		typeof value.id === 'string' &&
 		typeof value.username === 'string' &&
 		value.username.length > 0 &&
 		!isWebhook(value)
 	)
+}
+
+function isStrictUser(value: unknown): value is AnyRecord {
+	return isUser(value) && typeof value.id === 'string'
 }
 
 function getStoreSafe(name: string): AnyRecord | undefined {
@@ -247,8 +267,6 @@ function cloneWithPrototype<T extends AnyRecord>(
 	return copy
 }
 
-// WeakMap caches keep referential equality (===) across repeated Flux/React
-// store reads so useStateFromStores never triggers infinite re-renders.
 const strippedMemberCache = new WeakMap<
 	object,
 	{ nick: unknown; copy: AnyRecord }
@@ -315,8 +333,6 @@ function stripUserGlobalName(user: unknown): unknown {
 	}
 }
 
-// Sanitize raw Flux gateway/API payloads in place so stores, caches, and
-// native renderers never ingest server nicknames, friend nicknames, or global names.
 function sanitizeRawUser(user: unknown): void {
 	if (!isRecord(user) || isWebhook(user)) return
 	if (typeof user.username !== 'string' || !user.username.length) return
@@ -525,11 +541,10 @@ function patchMethodInstead(
 
 export default plugin({
 	start({ cleanup, plugin }) {
+		resetDiagnostics(Boolean(plugin.startedLate))
 		let active = true
 		const patchedMethods = new WeakMap<object, Set<string>>()
 
-		// Preserve unpatched store readers so component fallback can still learn
-		// any pre-existing nickname/display-name aliases for text rewriting.
 		let rawGetUser: ((id: string) => unknown) | undefined
 		let rawGetNick: ((guildId: string, userId: string) => unknown) | undefined
 		let rawGetMember: ((guildId: string, userId: string) => unknown) | undefined
@@ -537,6 +552,7 @@ export default plugin({
 
 		cleanup(() => {
 			active = false
+			diagnostics.started = false
 		})
 
 		const reservePatch = (parent: object, method: string): boolean => {
@@ -570,7 +586,8 @@ export default plugin({
 			contextualNames: unknown[] = [],
 		): void => {
 			const username = user.username as string
-			const rawUser = lookupUserRaw(user.id) ?? user
+			const rawUser =
+				typeof user.id === 'string' ? (lookupUserRaw(user.id) ?? user) : user
 			setAlias(aliases, rawUser.globalName, username)
 			setAlias(aliases, rawUser.global_name, username)
 			setAlias(aliases, user.globalName, username)
@@ -586,26 +603,28 @@ export default plugin({
 				)
 			}
 
-			try {
-				const relStore = getStoreSafe('RelationshipStore')
-				const friendNick = rawGetNickname
-					? rawGetNickname.call(relStore, user.id)
-					: relStore?.getNickname?.(user.id)
-				setAlias(aliases, friendNick, username)
-			} catch {}
-
-			if (guildId) {
+			if (typeof user.id === 'string') {
 				try {
-					const memberStore = getStoreSafe('GuildMemberStore')
-					const nick = rawGetNick
-						? rawGetNick.call(memberStore, guildId, user.id)
-						: memberStore?.getNick?.(guildId, user.id)
-					const member = rawGetMember
-						? rawGetMember.call(memberStore, guildId, user.id)
-						: memberStore?.getMember?.(guildId, user.id)
-					setAlias(aliases, nick, username)
-					if (isRecord(member)) setAlias(aliases, member.nick, username)
+					const relStore = getStoreSafe('RelationshipStore')
+					const friendNick = rawGetNickname
+						? rawGetNickname.call(relStore, user.id)
+						: relStore?.getNickname?.(user.id)
+					setAlias(aliases, friendNick, username)
 				} catch {}
+
+				if (guildId) {
+					try {
+						const memberStore = getStoreSafe('GuildMemberStore')
+						const nick = rawGetNick
+							? rawGetNick.call(memberStore, guildId, user.id)
+							: memberStore?.getNick?.(guildId, user.id)
+						const member = rawGetMember
+							? rawGetMember.call(memberStore, guildId, user.id)
+							: memberStore?.getMember?.(guildId, user.id)
+						setAlias(aliases, nick, username)
+						if (isRecord(member)) setAlias(aliases, member.nick, username)
+					} catch {}
+				}
 			}
 		}
 
@@ -624,9 +643,9 @@ export default plugin({
 					return
 				seen.add(value)
 
-				if (isUser(value)) addUserAliases(aliases, value, guildId)
+				if (isStrictUser(value)) addUserAliases(aliases, value, guildId)
 
-				const nestedUser = isUser(value.user)
+				const nestedUser = isStrictUser(value.user)
 					? value.user
 					: lookupUserRaw(
 							value.userId ??
@@ -648,7 +667,7 @@ export default plugin({
 					])
 				}
 
-				if (isUser(value.author)) {
+				if (isStrictUser(value.author)) {
 					addUserAliases(aliases, value.author, guildId, [
 						value.nick,
 						value.nickname,
@@ -711,7 +730,7 @@ export default plugin({
 
 			const visit = (value: unknown, depth = 0): AnyRecord | undefined => {
 				if (budget-- <= 0 || depth > 4) return undefined
-				if (isUser(value)) return value
+				if (isStrictUser(value)) return value
 				if (!isRecord(value) || seen.has(value)) return undefined
 				seen.add(value)
 
@@ -731,7 +750,6 @@ export default plugin({
 			return visit(context)
 		}
 
-		// Patch a method on a store instance (or its prototype if the instance is frozen).
 		const patchStoreTarget = (
 			store: AnyRecord,
 			method: string,
@@ -753,7 +771,7 @@ export default plugin({
 				cleanup(patchMethodInstead(target, method, handler))
 				return origFn
 			} catch (error) {
-				console.warn(TAG, `Failed to patch store method ${method}`, error)
+				recordError(`store.${method}`, error)
 				return undefined
 			}
 		}
@@ -772,18 +790,15 @@ export default plugin({
 					}),
 				)
 			} catch (error) {
-				console.warn(TAG, `Store discovery failed for ${name}`, error)
+				recordError(`getStore(${name})`, error)
 			}
 		}
 
 		// =========================================================================
-		// LAYER 1: Store-level elimination of server nicknames, friend nicknames,
-		// and global display names. Covers member lists, DMs, voice, search,
-		// profiles, typing indicators, autocomplete, and every Discord component.
+		// LAYER 1: Store-level elimination (GuildMemberStore, RelationshipStore, UserStore)
 		// =========================================================================
-
-		// 1a. GuildMemberStore — hard-remove all server nicknames.
 		withStore('GuildMemberStore', GuildMemberStore => {
+			diagnostics.patchedStores.push('GuildMemberStore')
 			rawGetNick = patchStoreTarget(GuildMemberStore, 'getNick', () => null)
 			patchStoreTarget(GuildMemberStore, 'getNicknames', () => ({}))
 			rawGetMember = patchStoreTarget(
@@ -809,8 +824,8 @@ export default plugin({
 			})
 		})
 
-		// 1b. RelationshipStore — hard-remove all friend nicknames.
 		withStore('RelationshipStore', RelationshipStore => {
+			diagnostics.patchedStores.push('RelationshipStore')
 			rawGetNickname = patchStoreTarget(
 				RelationshipStore,
 				'getNickname',
@@ -819,8 +834,8 @@ export default plugin({
 			patchStoreTarget(RelationshipStore, 'getNicknames', () => ({}))
 		})
 
-		// 1c. UserStore — hard-remove global display names on non-webhook users.
 		withStore('UserStore', UserStore => {
+			diagnostics.patchedStores.push('UserStore')
 			rawGetUser = patchStoreTarget(UserStore, 'getUser', function (args, orig) {
 				return stripUserGlobalName(Reflect.apply(orig, this, args))
 			})
@@ -845,9 +860,7 @@ export default plugin({
 		})
 
 		// =========================================================================
-		// LAYER 2: Flux gateway / message payload sanitization so newly fetched
-		// messages, members, relationships, and user updates never carry nicknames
-		// or global names into Discord's JS stores or native renderers.
+		// LAYER 2: Flux gateway / message payload sanitization
 		// =========================================================================
 		const safeFlux = (
 			eventType: string,
@@ -864,7 +877,7 @@ export default plugin({
 					}),
 				)
 			} catch (error) {
-				console.warn(TAG, `Failed to hook Flux event ${eventType}`, error)
+				recordError(`flux(${eventType})`, error)
 			}
 		}
 
@@ -929,9 +942,10 @@ export default plugin({
 		})
 
 		// =========================================================================
-		// LAYER 3: RowManager.prototype.generate — rewrites chat message authors,
-		// reply preview authors, slash-command authors, and inline @mentions
-		// directly in the native row payload (with ZWSP anti-reversion guard).
+		// LAYER 3: Chat rows, replies & inline @mentions across ALL 3 row hooks:
+		//   - RowManager.prototype.generate
+		//   - generateMessageRowData
+		//   - ChatManager.prototype.createRow / updateRow / updateRows
 		// =========================================================================
 		const rewriteMentionNodes = (nodes: ContentNode[]): ContentNode[] => {
 			let changed = false
@@ -947,6 +961,7 @@ export default plugin({
 						const nextText = `${prefix}${user.username}`
 						if (node.content === nextText) return node
 						changed = true
+						diagnostics.mentionsRewritten++
 						return { ...node, content: nextText }
 					}
 
@@ -975,6 +990,7 @@ export default plugin({
 						})
 						if (!innerChanged) return node
 						changed = true
+						diagnostics.mentionsRewritten++
 						return { ...node, content: nextContent }
 					}
 					return node
@@ -1014,14 +1030,13 @@ export default plugin({
 				if (next === message) next = { ...message }
 			}
 
-			// Author username (matches Valenced show-tag pattern: ZWSP stops native
-			// chat view from recognizing the username and putting the nickname back).
 			const authorId =
 				message.authorId ??
 				message.author_id ??
 				message.userId ??
 				message.user_id
 			const author = lookupUserRaw(authorId)
+			const prevUsername = message.username
 			if (author && typeof message.username === 'string') {
 				const at = message.username.startsWith('@') ? '@' : ''
 				const target = `${at}${ZWSP}${author.username}`
@@ -1031,7 +1046,6 @@ export default plugin({
 				}
 			}
 
-			// Inline @mentions inside message body.
 			if (Array.isArray(message.content)) {
 				const nextContent = rewriteMentionNodes(
 					message.content as ContentNode[],
@@ -1042,7 +1056,6 @@ export default plugin({
 				}
 			}
 
-			// Reply preview author & inline mentions inside reply snippet.
 			const referenced = message.referencedMessage
 			if (isRecord(referenced) && isRecord(referenced.message)) {
 				const nextReply = rewriteRowMessage(referenced.message)
@@ -1052,7 +1065,6 @@ export default plugin({
 				}
 			}
 
-			// Slash command / interaction author.
 			if (isRecord(message.interaction)) {
 				const interUser = lookupUserRaw(
 					message.interaction.userId ?? message.interaction.user?.id,
@@ -1070,7 +1082,6 @@ export default plugin({
 				}
 			}
 
-			// Forwarded message snapshots.
 			if (isRecord(message.forwardedMessage)) {
 				const nextForward = rewriteRowMessage(message.forwardedMessage)
 				if (nextForward !== message.forwardedMessage) {
@@ -1079,7 +1090,6 @@ export default plugin({
 				}
 			}
 
-			// Thread preview last-message author.
 			if (isRecord(message.thread) && isRecord(message.thread.lastMessage)) {
 				const nextThreadMsg = rewriteRowMessage(message.thread.lastMessage)
 				if (nextThreadMsg !== message.thread.lastMessage) {
@@ -1088,9 +1098,31 @@ export default plugin({
 				}
 			}
 
+			if (typeof prevUsername === 'string') {
+				diagnostics.lastRowSample = `authorId=${String(authorId)} "${prevUsername.replace(/\u200b/g, '')}" -> "${String(next.username).replace(/\u200b/g, '')}" (user=${author ? author.username : 'not-found'})`
+			}
+
 			return next
 		}
 
+		const rewriteRowObject = (row: unknown): any => {
+			if (!isRecord(row) || row.type !== MESSAGE_ROW_TYPE) return row
+			if (!isRecord(row.message)) return row
+			diagnostics.rowsSeen++
+			try {
+				const nextMessage = rewriteRowMessage(row.message)
+				if (nextMessage !== row.message) {
+					diagnostics.rowsRewritten++
+					return { ...row, message: nextMessage }
+				}
+				return row
+			} catch (error) {
+				recordError('rewriteRow', error)
+				return row
+			}
+		}
+
+		// 3a. RowManager.prototype.generate
 		try {
 			cleanup(
 				getModules(withName<RowManager>('RowManager'), ({ prototype }) => {
@@ -1099,32 +1131,109 @@ export default plugin({
 					if (!reservePatch(prototype, 'generate')) return
 
 					try {
-						cleanup(
-							after(prototype, 'generate', row => {
-								if (!isRecord(row) || row.type !== MESSAGE_ROW_TYPE) return row
-								if (!isRecord(row.message)) return row
-								try {
-									const nextMessage = rewriteRowMessage(row.message)
-									return nextMessage === row.message
-										? row
-										: { ...row, message: nextMessage }
-								} catch (error) {
-									console.warn(TAG, 'RowManager.generate rewrite failed', error)
-									return row
-								}
-							}),
-						)
+						cleanup(after(prototype, 'generate', rewriteRowObject))
+						diagnostics.patchedRowHooks.push('RowManager.generate')
 					} catch (error) {
-						console.warn(TAG, 'Failed to patch RowManager.generate', error)
+						recordError('RowManager.generate', error)
 					}
 				}),
 			)
 		} catch (error) {
-			console.warn(TAG, 'RowManager discovery failed', error)
+			recordError('find(RowManager)', error)
+		}
+
+		// 3b. generateMessageRowData (alternate message row builder)
+		try {
+			cleanup(
+				getModules(
+					withProps<RowDataModule>('generateMessageRowData'),
+					mod => {
+						if (!active || !isRecord(mod)) return
+						if (typeof mod.generateMessageRowData !== 'function') return
+						if (!reservePatch(mod, 'generateMessageRowData')) return
+						try {
+							cleanup(
+								after(mod, 'generateMessageRowData', result => {
+									if (!isRecord(result) || !isRecord(result.message))
+										return result
+									diagnostics.rowsSeen++
+									const nextMessage = rewriteRowMessage(result.message)
+									if (nextMessage !== result.message) {
+										diagnostics.rowsRewritten++
+										return { ...result, message: nextMessage }
+									}
+									return result
+								}),
+							)
+							diagnostics.patchedRowHooks.push('generateMessageRowData')
+						} catch (error) {
+							recordError('generateMessageRowData', error)
+						}
+					},
+				),
+			)
+		} catch (error) {
+			recordError('find(generateMessageRowData)', error)
+		}
+
+		// 3c. ChatManager.prototype.createRow / updateRow / updateRows (final JS step before native)
+		try {
+			cleanup(
+				getModules(withName<ChatManager>('ChatManager'), ({ prototype }) => {
+					if (!active || !prototype) return
+
+					for (const method of ['createRow', 'updateRow'] as const) {
+						if (typeof prototype[method] !== 'function') continue
+						if (!reservePatch(prototype, method)) continue
+						try {
+							cleanup(
+								before(
+									prototype as Record<string, (...args: any[]) => any>,
+									method,
+									args => {
+										if (isRecord(args[0])) {
+											args[0] = rewriteRowObject(args[0])
+										}
+										return args
+									},
+								),
+							)
+							diagnostics.patchedRowHooks.push(`ChatManager.${method}`)
+						} catch (error) {
+							recordError(`ChatManager.${method}`, error)
+						}
+					}
+
+					if (
+						typeof prototype.updateRows === 'function' &&
+						reservePatch(prototype, 'updateRows')
+					) {
+						try {
+							cleanup(
+								before(
+									prototype as Record<string, (...args: any[]) => any>,
+									'updateRows',
+									args => {
+										if (Array.isArray(args[0])) {
+											args[0] = args[0].map(rewriteRowObject)
+										}
+										return args
+									},
+								),
+							)
+							diagnostics.patchedRowHooks.push('ChatManager.updateRows')
+						} catch (error) {
+							recordError('ChatManager.updateRows', error)
+						}
+					}
+				}),
+			)
+		} catch (error) {
+			recordError('find(ChatManager)', error)
 		}
 
 		// =========================================================================
-		// LAYER 4: Shared username / display-name resolvers & MessageAuthorUtils.
+		// LAYER 4: Shared username / display-name resolvers & MessageAuthorUtils
 		// =========================================================================
 		const patchResolverModule = (
 			module: AnyRecord,
@@ -1141,8 +1250,9 @@ export default plugin({
 							return canonicalUserFromContext(args)?.username ?? result
 						}),
 					)
+					diagnostics.patchedResolvers++
 				} catch (error) {
-					console.warn(TAG, `Failed to patch ${label}.${method}`, error)
+					recordError(`resolver(${label}.${method})`, error)
 				}
 			}
 		}
@@ -1158,7 +1268,7 @@ export default plugin({
 					}),
 				)
 			} catch (error) {
-				console.warn(TAG, `Resolver discovery failed for ${label}`, error)
+				recordError(`find(${label})`, error)
 			}
 		}
 
@@ -1182,19 +1292,20 @@ export default plugin({
 										return { ...result, nick: user.username }
 									}),
 								)
+								diagnostics.patchedResolvers++
 							} catch (error) {
-								console.warn(TAG, `Failed to patch ${label}.${method}`, error)
+								recordError(`author(${label}.${method})`, error)
 							}
 						}
 					}),
 				)
 			} catch (error) {
-				console.warn(TAG, `Author resolver discovery failed for ${label}`, error)
+				recordError(`find(${label})`, error)
 			}
 		}
 
 		// =========================================================================
-		// LAYER 5: Presentation-level React component fallbacks (by name & path).
+		// LAYER 5: Presentation-level React component fallbacks
 		// =========================================================================
 		const patchPresentationMethod = (
 			target: AnyRecord,
@@ -1235,9 +1346,10 @@ export default plugin({
 						return aliases.size ? rewriteTree(result, aliases, inlineText) : result
 					}),
 				)
+				diagnostics.patchedComponents++
 				return true
 			} catch (error) {
-				console.warn(TAG, `Failed to patch component ${label}`, error)
+				recordError(`component(${label})`, error)
 				return false
 			}
 		}
@@ -1257,7 +1369,7 @@ export default plugin({
 					}),
 				)
 			} catch (error) {
-				console.warn(TAG, `Component discovery failed for ${target.name}`, error)
+				recordError(`find(${target.name})`, error)
 			}
 		}
 
@@ -1290,19 +1402,19 @@ export default plugin({
 					}),
 				)
 			} catch (error) {
-				console.warn(TAG, `File-path discovery failed for ${target.path}`, error)
+				recordError(`path(${target.path})`, error)
 			}
 		}
 
-		// Always request a reload when started late so cached rows & stores refresh.
 		if (plugin.startedLate) {
 			plugin.requireReload()
 		}
 
-		console.info(TAG, 'Started bulletproof Valenced UsernameOnly v1.1.0.')
+		console.info(TAG, 'Started bulletproof Valenced UsernameOnly v1.2.0.')
 	},
 	stop({ plugin }) {
 		plugin.requireReload()
 		console.info(TAG, 'Stopped and restored Discord naming behavior.')
 	},
+	SettingsComponent: DiagnosticsScreen,
 })
