@@ -248,91 +248,6 @@ function getStoreSafe(name: string): AnyRecord | undefined {
 	}
 }
 
-function cloneWithPrototype<T extends AnyRecord>(
-	source: T,
-	overrides: AnyRecord,
-): T {
-	const copy = Object.assign(
-		Object.create(Object.getPrototypeOf(source)),
-		source,
-	)
-	for (const key of Object.keys(overrides)) {
-		Object.defineProperty(copy, key, {
-			value: overrides[key],
-			enumerable: true,
-			configurable: true,
-			writable: true,
-		})
-	}
-	return copy
-}
-
-const strippedMemberCache = new WeakMap<
-	object,
-	{ nick: unknown; copy: AnyRecord }
->()
-const strippedUserCache = new WeakMap<
-	object,
-	{
-		username: string
-		globalName: unknown
-		global_name: unknown
-		avatar: unknown
-		copy: AnyRecord
-	}
->()
-
-function stripMemberNick(member: unknown): unknown {
-	if (!isRecord(member) || member.nick == null) return member
-	const cached = strippedMemberCache.get(member)
-	if (cached && cached.nick === member.nick) return cached.copy
-	try {
-		const copy = cloneWithPrototype(member, { nick: null })
-		strippedMemberCache.set(member, { nick: member.nick, copy })
-		return copy
-	} catch {
-		return member
-	}
-}
-
-function stripUserGlobalName(user: unknown): unknown {
-	if (!isUser(user)) return user
-	const hasGlobalName = user.globalName != null || user.global_name != null
-	const hasDifferentDisplayName =
-		typeof user.displayName === 'string' && user.displayName !== user.username
-	if (!hasGlobalName && !hasDifferentDisplayName) return user
-
-	const cached = strippedUserCache.get(user)
-	if (
-		cached &&
-		cached.username === user.username &&
-		cached.globalName === user.globalName &&
-		cached.global_name === user.global_name &&
-		cached.avatar === user.avatar
-	) {
-		return cached.copy
-	}
-
-	try {
-		const overrides: AnyRecord = {
-			globalName: null,
-			global_name: null,
-		}
-		if ('displayName' in user) overrides.displayName = user.username
-		const copy = cloneWithPrototype(user, overrides)
-		strippedUserCache.set(user, {
-			username: user.username,
-			globalName: user.globalName,
-			global_name: user.global_name,
-			avatar: user.avatar,
-			copy,
-		})
-		return copy
-	} catch {
-		return user
-	}
-}
-
 function sanitizeRawUser(user: unknown): void {
 	if (!isRecord(user) || isWebhook(user)) return
 	if (typeof user.username !== 'string' || !user.username.length) return
@@ -795,68 +710,24 @@ export default plugin({
 		}
 
 		// =========================================================================
-		// LAYER 1: Store-level elimination (GuildMemberStore, RelationshipStore, UserStore)
+		// LAYER 1: Store-level nickname elimination (safe primitive-only hooks).
+		// We intentionally avoid cloning User/GuildMember class instances returned
+		// by UserStore/GuildMemberStore so native/prototype methods (e.g. inside
+		// useOptInEnabledForGuild) remain 100% intact.
 		// =========================================================================
 		withStore('GuildMemberStore', GuildMemberStore => {
-			diagnostics.patchedStores.push('GuildMemberStore')
 			rawGetNick = patchStoreTarget(GuildMemberStore, 'getNick', () => null)
-			patchStoreTarget(GuildMemberStore, 'getNicknames', () => ({}))
-			rawGetMember = patchStoreTarget(
-				GuildMemberStore,
-				'getMember',
-				function (args, orig) {
-					return stripMemberNick(Reflect.apply(orig, this, args))
-				},
-			)
-			patchStoreTarget(GuildMemberStore, 'getTrueMember', function (args, orig) {
-				return stripMemberNick(Reflect.apply(orig, this, args))
-			})
-			patchStoreTarget(GuildMemberStore, 'getMembers', function (args, orig) {
-				const list = Reflect.apply(orig, this, args)
-				if (!Array.isArray(list)) return list
-				let changed = false
-				const next = list.map(member => {
-					const stripped = stripMemberNick(member)
-					if (stripped !== member) changed = true
-					return stripped
-				})
-				return changed ? next : list
-			})
+			if (rawGetNick) diagnostics.patchedStores.push('GuildMemberStore.getNick')
 		})
 
 		withStore('RelationshipStore', RelationshipStore => {
-			diagnostics.patchedStores.push('RelationshipStore')
 			rawGetNickname = patchStoreTarget(
 				RelationshipStore,
 				'getNickname',
 				() => null,
 			)
-			patchStoreTarget(RelationshipStore, 'getNicknames', () => ({}))
-		})
-
-		withStore('UserStore', UserStore => {
-			diagnostics.patchedStores.push('UserStore')
-			rawGetUser = patchStoreTarget(UserStore, 'getUser', function (args, orig) {
-				return stripUserGlobalName(Reflect.apply(orig, this, args))
-			})
-			patchStoreTarget(UserStore, 'getCurrentUser', function (args, orig) {
-				return stripUserGlobalName(Reflect.apply(orig, this, args))
-			})
-			let lastRawUsers: unknown
-			let lastStrippedUsers: AnyRecord | undefined
-			patchStoreTarget(UserStore, 'getUsers', function (args, orig) {
-				const users = Reflect.apply(orig, this, args)
-				if (!isRecord(users)) return users
-				if (users === lastRawUsers && lastStrippedUsers)
-					return lastStrippedUsers
-				const out: AnyRecord = {}
-				for (const id of Object.keys(users)) {
-					out[id] = stripUserGlobalName(users[id])
-				}
-				lastRawUsers = users
-				lastStrippedUsers = out
-				return out
-			})
+			if (rawGetNickname)
+				diagnostics.patchedStores.push('RelationshipStore.getNickname')
 		})
 
 		// =========================================================================

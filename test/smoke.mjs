@@ -367,7 +367,7 @@ assert.ok(entries['index.js'], 'ZIP must include index.js')
 const manifest = JSON.parse(Buffer.from(entries['manifest.json']).toString('utf8'))
 assert.equal(manifest.format, 1)
 assert.equal(manifest.id, 'lsattar.username-only')
-assert.equal(manifest.version, '1.2.0')
+assert.equal(manifest.version, '1.2.1')
 assert.equal(manifest.dist.script, 'index.js')
 
 const script = Buffer.from(entries['index.js']).toString('utf8')
@@ -400,35 +400,11 @@ opts.start({
 
 assert.equal(reloadRequested, false, 'normal boot does not require reload')
 
-// Layer 1: Store-level elimination + referential stability + prototype preservation
+// Layer 1: Safe primitive-only store hooks (User & GuildMember instances remain intact)
 assert.equal(Stores.GuildMemberStore.getNick('g1', '1'), null, 'server nick removed')
-assert.deepEqual(Stores.GuildMemberStore.getNicknames('g1'), {}, 'server nicknames map empty')
-const m1a = Stores.GuildMemberStore.getMember('g1', '1')
-const m1b = Stores.GuildMemberStore.getMember('g1', '1')
-assert.equal(m1a.nick, null, 'getMember nick stripped')
-assert.equal(m1a.colorString, '#ff0000', 'getMember color preserved')
-assert.equal(m1a, m1b, 'getMember referentially stable')
-assert.equal(Stores.GuildMemberStore.getMembers('g1')[0].nick, null, 'getMembers nick stripped')
-
 assert.equal(Stores.RelationshipStore.getNickname('3'), null, 'friend nick removed')
-assert.deepEqual(Stores.RelationshipStore.getNicknames(), {}, 'friend nicknames map empty')
-
-const u1a = Stores.UserStore.getUser('1')
-const u1b = Stores.UserStore.getUser('1')
-assert.equal(u1a.globalName, null, 'UserStore globalName stripped')
-assert.equal(u1a.global_name, null, 'UserStore global_name stripped')
-assert.equal(u1a.username, 'alice123', 'UserStore username intact')
-assert.equal(u1a, u1b, 'UserStore.getUser referentially stable')
-assert.equal(u1a instanceof User, true, 'User prototype preserved')
-assert.equal(
-	u1a.getAvatarURL(),
-	'https://cdn.discordapp.com/avatars/1/a1.png',
-	'User methods preserved',
-)
-assert.equal(Stores.UserStore.getCurrentUser().globalName, null, 'current user globalName stripped')
-assert.equal(Stores.UserStore.getUsers()['1'].globalName, null, 'getUsers globalName stripped')
-assert.equal(Stores.UserStore.getUser('5').username, 'Deploy Hook', 'webhook untouched in UserStore')
-assert.equal(Stores.UserStore.getUser('5').globalName, 'Deploy Hook Global', 'webhook globalName untouched')
+assert.equal(Stores.UserStore.getCurrentUser(), alice, 'current user instance untouched')
+assert.equal(Stores.GuildMemberStore.getMember('g1', '1'), guildMembers.get('1'), 'member instance untouched')
 
 // Layer 2: Flux event payload sanitization
 const fluxMsg = dispatchFlux('MESSAGE_CREATE', {

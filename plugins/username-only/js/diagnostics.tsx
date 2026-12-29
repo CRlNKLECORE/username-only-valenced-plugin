@@ -23,7 +23,7 @@ export interface DiagnosticsState {
 }
 
 export const diagnostics: DiagnosticsState = {
-	version: '1.2.0',
+	version: '1.2.1',
 	started: false,
 	startedLate: false,
 	patchedStores: [],
